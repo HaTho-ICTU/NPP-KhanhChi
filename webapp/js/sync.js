@@ -2,6 +2,7 @@
  * Sync module: import master data, export orders.
  */
 const Sync = (() => {
+  const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
   // === Render sync page ===
   async function render(container) {
@@ -9,6 +10,10 @@ const Sync = (() => {
     const productCount = await DB.products.count();
     const orderCount = await DB.invoices.count();
     const pendingCount = (typeof Cloud !== 'undefined') ? await Cloud.getPendingCount() : 0;
+    // Lỗi máy chủ trả về cho từng đơn chưa gửi được (không phải lỗi mạng)
+    const pendingErrors = (await DB.invoices.getPending())
+      .filter((inv) => inv.cloud_error)
+      .map((inv) => `${esc(inv.customer_name || inv.guest_name || 'Khách lạ')}: ${esc(String(inv.cloud_error).slice(0, 150))}`);
     const isOnline = navigator.onLine;
     const cloudReady = (typeof Cloud !== 'undefined') && Cloud.isConfigured();
 
@@ -49,6 +54,14 @@ const Sync = (() => {
             Gửi ${pendingCount} đơn chờ lên cloud
           </button>
         ` : ''}
+        ${pendingErrors.length > 0 ? `
+          <div class="mb-8" style="font-size:0.8rem;color:var(--red);">
+            ${pendingErrors.map((e) => `• ${e}`).join('<br>')}
+          </div>
+        ` : ''}
+        <button class="btn btn-outline btn-block mb-8" id="cloud-repair-btn" ${!cloudReady ? 'disabled' : ''}>
+          Kiểm tra đơn thiếu hàng trên cloud
+        </button>
         <div id="cloud-status" class="mt-8" style="font-size:0.85rem;"></div>
         ${!cloudReady ? '<p class="text-secondary" style="font-size:0.8rem;">Cloud chưa được cấu hình.</p>' : ''}
       </div>
@@ -112,6 +125,26 @@ const Sync = (() => {
         } catch (err) {
           status.innerHTML = `<span style="color:var(--red);">Lỗi: ${err.message}</span>`;
           UI.toast('Lỗi tải dữ liệu');
+        }
+      };
+    }
+
+    const repairBtn = document.getElementById('cloud-repair-btn');
+    if (repairBtn) {
+      repairBtn.onclick = async () => {
+        if (!navigator.onLine) { UI.toast('Cần có mạng'); return; }
+        repairBtn.disabled = true;
+        status.innerHTML = '<span style="color:var(--blue);">Đang kiểm tra...</span>';
+        try {
+          await Cloud.syncPending();
+          const fixed = await Cloud.repairEmptyOrders(true, true);
+          status.innerHTML = fixed > 0
+            ? `<span style="color:var(--green);">Đã gửi bổ sung hàng cho ${fixed} đơn.</span>`
+            : '<span style="color:var(--green);">Không có đơn nào thiếu hàng.</span>';
+        } catch (err) {
+          status.innerHTML = `<span style="color:var(--red);">Lỗi: ${err.message}</span>`;
+        } finally {
+          repairBtn.disabled = false;
         }
       };
     }
@@ -209,7 +242,8 @@ const Sync = (() => {
           </div>
           <span class="order-total">${UI.formatCurrency(inv.total)}</span>
         </div>
-        <div class="order-meta">${itemCount} sản phẩm &middot; ${UI.formatDate(inv.created_date)}</div>
+        <div class="order-meta">${itemCount} sản phẩm &middot; ${UI.formatDate(inv.created_date)}
+          ${inv.cloud_status === 'synced' ? '' : ' &middot; <span class="order-pending">Chưa gửi lên cloud</span>'}</div>
       </div>
     `;
   }

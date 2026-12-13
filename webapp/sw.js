@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ghidon-v13';
+const CACHE_NAME = 'ghidon-v14';
 const ASSETS = [
   './',
   './index.html',

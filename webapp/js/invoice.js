@@ -552,15 +552,19 @@ const Invoice = (() => {
       const total = items.reduce((s, it) => s + it.subtotal, 0);
       const note = document.getElementById('invoice-note').value.trim();
 
+      const existing = editingInvoice ? await DB.invoices.get(editingInvoice) : null;
       const invoice = {
         temp_id: editingInvoice || DB.invoices.generateTempId(),
+        // Ghi rõ "chờ gửi" + đếm số lần lưu: gửi xong chỉ đánh "đã gửi" nếu đơn
+        // không bị sửa trong lúc đang gửi (xem Cloud.uploadOrder)
+        cloud_status: 'pending',
+        local_rev: ((existing && existing.local_rev) || 0) + 1,
+        cloud_id: existing ? existing.cloud_id : undefined,
         customer_id: selectedCustomer ? selectedCustomer.id : null,
         customer_name: selectedCustomer ? selectedCustomer.name : null,
         guest_name: isGuest ? document.getElementById('guest-name').value.trim() : null,
         guest_address: isGuest ? (document.getElementById('guest-address')?.value.trim() || null) : null,
-        created_date: editingInvoice
-          ? (await DB.invoices.get(editingInvoice))?.created_date || UI.nowString()
-          : UI.nowString(),
+        created_date: (existing && existing.created_date) || UI.nowString(),
         total: total,
         note: note,
         details: items.map((it) => ({
@@ -580,8 +584,15 @@ const Invoice = (() => {
 
       // Auto-upload to cloud (fire-and-forget, không block UX)
       if (typeof Cloud !== 'undefined' && Cloud.isConfigured()) {
-        Cloud.uploadOrder(invoice).then((ok) => {
-          if (ok) UI.toast('Đã gửi lên cloud');
+        Cloud.refreshPendingBadge();
+        Cloud.uploadOrder(invoice.temp_id).then(async (ok) => {
+          if (ok) { UI.toast('Đã gửi lên cloud'); return; }
+          const cur = await DB.invoices.get(invoice.temp_id);
+          if (cur && cur.cloud_error) {
+            UI.toast('Chưa gửi được đơn: ' + cur.cloud_error.slice(0, 120));
+          } else if (navigator.onLine) {
+            UI.toast('Mạng yếu — đơn đã lưu trong máy, sẽ tự gửi lại');
+          }
         }).catch(() => {});
       }
 
